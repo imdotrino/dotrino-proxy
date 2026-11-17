@@ -15,7 +15,7 @@
   "dependencies": {
     "@dotrino/identity": "0.120.0",
     "@dotrino/proxy-client": "0.36.2",
-    "@dotrino/update": "0.9.0",
+    "@dotrino/update": "0.12.1",
     "@dotrino/vault": "0.90.3",
     "cron-parser": "^5.5.0",
     "dotenv": "^16.0.0",
