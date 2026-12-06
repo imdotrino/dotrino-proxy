@@ -30,7 +30,7 @@ describe('respuestas del proxio', () => {
  */
 describe('logs del proxio', () => {
   const files = ['server.js', 'mesh.js', 'peers.js', 'tokenManager.js', 'vaultSecrets.js', 'nodeIdentity.js',
-    'persistence.js', 'apns.js', 'fcm.js', 'turnCredentials.js', 'pairingCodes.js']
+    'persistence.js', 'apns.js', 'fcm.js', 'pairingCodes.js']
   for (const file of files) {
     it(`${file}: ningún log en español`, () => {
       const source = fs.readFileSync(path.join(root, file), 'utf8')

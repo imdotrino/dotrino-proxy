@@ -23,7 +23,7 @@ Al conectarse, el servidor responde con:
   "peers": ["<ids de los nodos que conoce>"],
   "protocol": 2,
   "speaks": [1, 2],
-  "caps": ["channels", "pubkey-routing", "offline-queue", "pairing-codes", "push", "turn", "encpub", "wake"],
+  "caps": ["channels", "pubkey-routing", "offline-queue", "pairing-codes", "push", "relay-cap", "encpub", "wake"],
   "timestamp": "2026-03-01T04:33:38.141Z"
 }
 ```
@@ -448,48 +448,18 @@ Cuando un cliente se desconecta, el servidor emite el evento `disconnected` a:
 
 La desconexión manual vía `{type:"disconnect", target}` solo emite la forma sin `channel` a las dos partes del par, ya que se trata de cortar un par específico, no de cerrar la conexión completa.
 
-### Credenciales TURN temporales (`turn-credentials`)
+### Sin TURN (`turn-credentials` → `turn-removed`)
 
-Emite credenciales TURN efímeras (Cloudflare) para WebRTC. Requiere un sobre
-firmado por el vault (mismo esquema que `identify`) **y** que la conexión ya
-esté identificada con esa misma pubkey. Cuota por pubkey/hora + rate limit por
-conexión; la credencial expira sola (`TURN_TTL_SECONDS`, default 600 s).
+Desde protocol 3 (2026-12-06) el proxio no da credenciales TURN. Un `turn-credentials` recibe
+`{ "type": "error", "code": "turn-removed" }`. El TURN es del perfil: sale del cajón `transport`
+de su bóveda (`docs/transporte-del-perfil.md` de `@dotrino/proxy-client`).
 
-**Enviar:**
-```json
-{
-  "type": "turn-credentials",
-  "data": { "op": "turn-credentials", "publickey": "<JWK string>", "ts": 1750000000000 },
-  "signature": "<base64 ECDSA P-256 ieee-p1363 del JSON canónico de data>",
-  "id": "req_1"
-}
-```
+### Tope por mensaje (`too-big-for-relay`)
 
-**Respuesta (proxy con TURN configurado):**
-```json
-{
-  "type": "turn-credentials",
-  "enabled": true,
-  "iceServers": [
-    { "urls": ["stun:stun.cloudflare.com:3478", "turn:turn.cloudflare.com:3478?transport=udp"],
-      "username": "...", "credential": "..." }
-  ],
-  "expiresAt": 1750000600000,
-  "ttl": 600,
-  "id": "req_1"
-}
-```
-
-**Respuesta (proxy sin TURN):** `{ "type": "turn-credentials", "enabled": false }`.
-**Errores:** sin `identify` previo, firma inválida, o un rechazo con `code` y
-`retry_after_ms` y `status: 429`. No es un fallo: el cliente sigue por el proxy y vuelve a
-pedir pasado `retry_after_ms` (`@dotrino/proxy-client` ≥ 0.32.0).
-
-| `code` | Qué pasó |
-|---|---|
-| `turn-quota` | se alcanzó la cuota de emisiones por hora (de esa pubkey o global) |
-| `turn-daily-cap` | el TURN llegó a su tope diario de tráfico; vuelve al día siguiente (UTC) |
-| `turn-usage-unknown` | hay tope y el proxy no puede leer el consumo: no emite hasta la siguiente lectura buena |
+Un mensaje (`to` o `to_publickey`) cuyo cuerpo pasa de 768 KB más 64 KB de sobre se rechaza con
+`{ "type": "error", "code": "too-big-for-relay" }`, antes de entregarlo o encolarlo. Lo grande
+va por un canal directo, por el TURN del perfil o por su buzón (`@dotrino/proxy-client` ≥ 0.53.0
+lo hace solo).
 
 ### Directorio de llaves de cifrado (`encpub` / `enc-lookup`)
 

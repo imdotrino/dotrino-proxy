@@ -9,7 +9,7 @@
  *
  * Persiste la identidad del servicio en VAULT_SERVICE_DIR (default
  * ./vault-service): llave propia + cert con scope SOLO vault:secrets:proxy.
- * Después: dotrino-vault secret set proxy TURN_KEY_ID … y reiniciar el proxy.
+ * Después: dotrino-vault secret set proxy <VARIABLE> … (PROXY_PEERS, FCM_*, APNS_*) y reiniciar.
  */
 const { serviceDir, NS } = require('./vaultSecrets');
 
@@ -45,8 +45,7 @@ async function main() {
     });
     console.log(`Proxy enrolado al vault. Identidad en ${dir}.`);
     console.log('Carga los secretos en el vault y reinicia el proxy:');
-    console.log('  dotrino-vault secret set proxy TURN_KEY_ID <id>');
-    console.log('  dotrino-vault secret set proxy TURN_KEY_API_TOKEN <token>');
+    console.log('  dotrino-vault secret set proxy PROXY_PEERS <urls>   (y FCM_*, APNS_* si das timbre)');
 }
 
 main().catch((e) => { console.error('enroll failed:', /** @type {Error} */ (e).message); process.exit(1); });

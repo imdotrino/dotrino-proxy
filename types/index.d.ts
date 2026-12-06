@@ -1,25 +1,5 @@
 // Formas de datos que comparten los módulos del proxio.
 
-/** Aviso del tope diario del TURN (`turnUsage.js` → `alerts.js`). */
-export type TurnUsageEvent =
-  | { kind: 'turn-daily-cap', day: string, egressBytes: number, capBytes: number }
-  | { kind: 'turn-usage-unknown', error: string, capBytes: number }
-
-/** Opciones de `createTurnUsage` (por defecto salen de `process.env`). */
-export interface TurnUsageOptions {
-  accountId?: string
-  apiToken?: string
-  keyId?: string
-  dailyGb?: number | string
-  pollSeconds?: number | string
-  staleMs?: number
-  fetchTimeoutMs?: number
-  api?: string
-  fetchImpl?: typeof fetch | null
-  onAlert?: (ev: TurnUsageEvent) => void
-  now?: () => number
-}
-
 /** Suscripción a APNs de un teléfono iOS. */
 export interface ApnsSubscription { kind: 'apns', token: string, topic: string, env: 'sandbox' | 'production' }
 
@@ -38,14 +18,6 @@ export interface NodeIdentity {
   /** La cuenta a la que se enroló (quien firmó su cert). */
   iss: string | null
 }
-
-/** Un servidor ICE (RTCIceServer) tal como se reparte al cliente. */
-export interface IceServer { urls: string | string[], username?: string, credential?: string }
-
-/** Lo que devuelve `issue` del emisor de TURN. */
-export type TurnIssueResult =
-  | { iceServers: IceServer[], expiresAt: number, ttl: number, limited?: undefined }
-  | { limited: true, reason: 'turn-quota' | 'turn-daily-cap' | 'turn-usage-unknown', retry_after_ms: number }
 
 /** Un mensaje en la cola offline de una pubkey (24 h). */
 export interface QueuedItem {

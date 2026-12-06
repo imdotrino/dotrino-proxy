@@ -4,8 +4,6 @@ const WebSocket = require('ws');
 const tokenManager = require('./tokenManager');
 const { createRateLimiter } = require('./rateLimiter');
 const { createUsageStats } = require('./usageStats');
-const { createTurnIssuer } = require('./turnCredentials');
-const { sendAlert, turnAlertText } = require('./alerts');
 const usageStats = createUsageStats();
 const crypto = require('crypto');
 
@@ -2317,28 +2315,15 @@ const MAX_FRAME_BYTES = Number(process.env.PROXY_MAX_FRAME_BYTES || 1024 * 1024)
 // más grande del ecosistema real es una sala de canal, muy por debajo de 64.
 const MAX_FANOUT_PER_MESSAGE = Number(process.env.PROXY_MAX_FANOUT || 64);
 const wss = new WebSocket.Server({ server, maxPayload: MAX_FRAME_BYTES });
+// LO MÁS QUE REENVÍA EL PROXIO EN UN MENSAJE: una parte de proxy-client (768 KB de bytes o 512 K
+// caracteres sellados) más el sobre (dueño, 2026-12-06, docs/transporte-del-perfil.md de
+// proxy-client). Lo que pasa de ahí va directo, por el TURN del perfil o por su buzón. Vale igual
+// en vivo y en la cola, porque se mira antes de enrutar.
+const RELAY_MAX_BODY_BYTES = 768 * 1024 + 64 * 1024;
 
 // Rate limiter (puede ser noop si RATE_LIMIT_DISABLED=1)
 let rateLimiter = createRateLimiter();
 
-// Credenciales TURN temporales (Cloudflare). Las llaves llegan del VAULT del
-// ecosistema si el proxy está enrolado (ver vaultSecrets.js); el .env directo
-// (TURN_KEY_ID/TURN_KEY_API_TOKEN) queda como fallback para self-hosters.
-// Sin llaves: enabled:false (los clientes quedan STUN-only).
-// El tope diario del TURN avisa por correo: un tope que corta callado se descubre tarde.
-/** @param {import('./types/index.js').TurnUsageEvent} ev */
-const onTurnAlert = (ev) => { sendAlert(turnAlertText(ev)).catch(() => {}); };
-/**
- * @param {ReturnType<typeof createTurnIssuer>} issuer
- * @param {(msg: string) => void} [log]
- */
-function logTurnCap(issuer, log = console.log) {
-    if (!issuer.enabled) return;
-    if (issuer.usage.enabled) log(`[turn] daily traffic cap: ${(issuer.usage.capBytes / 1e9).toFixed(2)} GB`);
-    else log('[turn] daily traffic cap is OFF: TURN_ACCOUNT_ID and TURN_ANALYTICS_API_TOKEN are not both set');
-}
-let turnIssuer = createTurnIssuer({ onAlert: onTurnAlert });
-logTurnCap(turnIssuer);
 /** @type {ReturnType<typeof import('./vaultSecrets.js').startVaultSecrets> | null} */
 let vaultSecretsHandle = null;
 // Lo último que dijo la bóveda y que este proceso NO tiene aplicado. Se expone en
@@ -2364,15 +2349,6 @@ function startVaultSecretsLoop(log = console.log) {
         // `process.env` pisando el `.env`. Acá sólo se re-aplica en caliente lo
         // que se puede re-aplicar.
         onSecrets: () => {
-            // SIN opts a propósito: `createTurnIssuer` lee TODO de `process.env`,
-            // así que reconstruirlo así toma del vault no sólo las dos llaves
-            // sino también los topes (TTL, cuotas, timeout). Pasarle {keyId,
-            // apiToken} como antes dejaba los topes clavados en el `.env` viejo.
-            if (turnIssuer && typeof turnIssuer.destroy === 'function') turnIssuer.destroy();
-            turnIssuer = createTurnIssuer({ onAlert: onTurnAlert });
-            if (turnIssuer.enabled) log('[turn] Cloudflare keys from the vault: TURN enabled');
-            else log('[vault] config received without TURN_KEY_ID/TURN_KEY_API_TOKEN: TURN stays off');
-            logTurnCap(turnIssuer, log);
             // La federación también sale de la bóveda: si los peers vinieron ahí
             // (y no en el `.env`), esta llamada es la que la levanta.
             try { applyFederationConfig(log); } catch (e) { log('[fed] could not apply the vault config: ' + /** @type {Error} */ (e).message); }
@@ -2462,9 +2438,11 @@ wss.on('connection', (/** @type {import('./types/index.js').ClientSocket} */ ws,
         // `protocol` es un entero y sube SOLO cuando cambia el cable; `speaks` dice lo
         // que además se entiende. 2 es el cable con el directorio de llaves de cifrado;
         // el 1 se sigue hablando entero, así que un cliente viejo no nota nada.
-        protocol: 2,
-        speaks: [1, 2],
-        caps: ['channels', 'pubkey-routing', 'offline-queue', 'pairing-codes', 'push', 'push-prune', 'turn', 'encpub', 'binary', 'wake', 'wake-self', 'acta-cache', 'ring-sealed'],
+        //
+        // 3 (2026-12-06): sin TURN y con tope por mensaje (RELAY_MAX_BODY_BYTES, `too-big-for-relay`).
+        protocol: 3,
+        speaks: [1, 2, 3],
+        caps: ['channels', 'pubkey-routing', 'offline-queue', 'pairing-codes', 'push', 'push-prune', 'relay-cap', 'encpub', 'binary', 'wake', 'wake-self', 'acta-cache', 'ring-sealed'],
         timestamp: new Date().toISOString()
     }));
     
@@ -2575,7 +2553,12 @@ wss.on('connection', (/** @type {import('./types/index.js').ClientSocket} */ ws,
                 handlePushPruneMessage(ws, message);
                 return;
             } else if (message.type === 'turn-credentials') {
-                handleTurnCredentialsMessage(ws, message);
+                // El proxio ya no da TURN (2026-12-06, protocol 3): el TURN es del perfil, sale del
+                // cajón `transport` de su bóveda (docs/transporte-del-perfil.md de proxy-client).
+                // Se contesta con un error con código, no con silencio.
+                const e = { type: 'error', code: 'turn-removed', error: 'this proxy does not give TURN credentials: TURN comes from your profile (the transport drawer of your vault)' };
+                applyMessageIds(e, message);
+                ws.send(JSON.stringify(e));
                 return;
             } else if (message.type === 'push-config') {
                 const response = {
@@ -2639,6 +2622,17 @@ wss.on('connection', (/** @type {import('./types/index.js').ClientSocket} */ ws,
                 const errorResponse = {
                     type: 'error',
                     code: 'too-many-recipients', error: `too many recipients in one message (${fanOutCount}); the maximum is ${MAX_FANOUT_PER_MESSAGE}`
+                };
+                applyMessageIds(errorResponse, message);
+                ws.send(JSON.stringify(errorResponse));
+                return;
+            }
+
+            const bodySize = bytesOfMessage(message.message);
+            if (bodySize > RELAY_MAX_BODY_BYTES) {
+                const errorResponse = {
+                    type: 'error',
+                    code: 'too-big-for-relay', error: `the message is ${bodySize} bytes; the proxy carries at most ${RELAY_MAX_BODY_BYTES} (768 KB plus the envelope): send it directly, over the TURN of your profile or through its mailbox`
                 };
                 applyMessageIds(errorResponse, message);
                 ws.send(JSON.stringify(errorResponse));
@@ -3656,68 +3650,6 @@ function verifySignedOp(ws, message, op) {
     return data;
 }
 
-// Credenciales TURN temporales (Cloudflare) para WebRTC. Solo para
-// conexiones YA identificadas con esa misma pubkey: la firma del sobre
-// prueba la identidad, y el bind pubkey↔token evita re-jugar un sobre
-// ajeno desde otro socket. El TTL corto + cuota por pubkey/hora evitan
-// que las credenciales se farmeen para tráfico ajeno al ecosistema.
-//   data: { op:'turn-credentials', publickey, ts }
-/**
- * @param {import('./types/index.js').ClientSocket} ws
- * @param {import('./types/index.js').ClientMessage} message
- */
-async function handleTurnCredentialsMessage(ws, message) {
-    try {
-        const data = verifySignedOp(ws, message, 'turn-credentials');
-        if (!data) return;
-        const boundPubkey = tokenToPubkey.get(ws.token);
-        if (boundPubkey !== data.publickey) {
-            const e = { type: 'error', code: 'not-identified', error: 'turn-credentials requires a prior identify with that pubkey' };
-            applyMessageIds(e, message); ws.send(JSON.stringify(e)); return;
-        }
-        if (!turnIssuer.enabled) {
-            const response = { type: 'turn-credentials', enabled: false };
-            applyMessageIds(response, message);
-            ws.send(JSON.stringify(response));
-            return;
-        }
-        const result = await turnIssuer.issue(data.publickey);
-        if (result.limited) {
-            const why = {
-                'turn-daily-cap': 'turn-credentials: daily traffic cap reached',
-                'turn-usage-unknown': 'turn-credentials: usage cannot be read, not issuing',
-                'turn-quota': 'turn-credentials: hourly quota reached'
-            };
-            // 429: «ahora no». El cliente sigue por el proxio y vuelve a pedir pasado
-            // `retry_after_ms` (proxy-client ≥ 0.32.0).
-            const e = {
-                type: 'error',
-                status: 429,
-                code: result.reason,
-                error: why[result.reason],
-                retry_after_ms: result.retry_after_ms
-            };
-            applyMessageIds(e, message); ws.send(JSON.stringify(e)); return;
-        }
-        const response = {
-            type: 'turn-credentials',
-            enabled: true,
-            iceServers: result.iceServers,
-            expiresAt: result.expiresAt,
-            ttl: result.ttl
-        };
-        applyMessageIds(response, message);
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(response));
-    } catch (e) {
-        console.error('handleTurnCredentialsMessage error:', /** @type {Error} */ (e).message);
-        try {
-            const errorResponse = { type: 'error', error: 'turn-credentials: error emitiendo credenciales' };
-            applyMessageIds(errorResponse, message);
-            ws.send(JSON.stringify(errorResponse));
-        } catch (_) {}
-    }
-}
-
 // Programar un push a la PROPIA pubkey. data.spec = JSON string con
 // { fireAt?:ms (one-shot) | cron?:string + tz?:string, payload?:object }.
 /**
@@ -4208,9 +4140,6 @@ function stop() {
     }
     rateLimiter = createRateLimiter();
 
-    // Reset del emisor TURN (limpia cache/cuotas; releé el .env)
-    if (turnIssuer && typeof turnIssuer.destroy === 'function') turnIssuer.destroy();
-    turnIssuer = createTurnIssuer({ onAlert: onTurnAlert });
     if (vaultSecretsHandle && 'stop' in vaultSecretsHandle && typeof vaultSecretsHandle.stop === 'function') vaultSecretsHandle.stop();
     vaultSecretsHandle = null;
 
@@ -4247,17 +4176,11 @@ function setRateLimiter(newLimiter) {
 
 function getRateLimiter() { return rateLimiter; }
 
-/** Reemplazar el emisor TURN activo (utilidad para tests con fetch mockeado). */
-/** @param {ReturnType<typeof createTurnIssuer>} newIssuer */
-function setTurnIssuer(newIssuer) {
-    if (turnIssuer && typeof turnIssuer.destroy === 'function') turnIssuer.destroy();
-    turnIssuer = newIssuer;
-}
 
-// `applyFederationConfig` sale aquí por lo mismo que `setTurnIssuer`: es la costura
+// `applyFederationConfig` sale aquí porque es la costura
 // por donde entra la configuración de la bóveda, y probarla de verdad exige poder
 // llamarla con el servidor ya escuchando (que es justo cuando llega el bundle).
-module.exports = { start, stop, server, wss, setRateLimiter, getRateLimiter, setTurnIssuer, applyFederationConfig, verifyActaMembership, verifyActaSeal, canSeal, _ringHint: ringHint, _actaCache: actaCache };
+module.exports = { start, stop, server, wss, setRateLimiter, getRateLimiter, applyFederationConfig, verifyActaMembership, verifyActaSeal, canSeal, _ringHint: ringHint, _actaCache: actaCache };
 
 // Manejo de cierre limpio. Atendemos SIGINT (Ctrl+C) y SIGTERM: este último es
 // el que manda `systemctl stop/restart`; sin handler, Node lo terminaba pero el

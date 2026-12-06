@@ -61,12 +61,12 @@ describe('binary frames', () => {
         await x.close();
     });
 
-    // 900 KB: in base64 it would not fit the 1 MB frame of the other node, which closed the
+    // 800 KB (900 KB before protocol 3): in base64 it would not fit the 1 MB frame of the other node, which closed the
     // mesh link on every reconnect and left everything behind it stuck (1.6.0, fixed in 1.6.1).
-    it('to an instance of the OTHER node, through the mesh, raw and close to the frame limit', async () => {
+    it('to an instance of the OTHER node, through the mesh, raw and close to the relay limit', async () => {
         const x = await connectTo(a.url);
         const y = await connectTo(b.url);
-        const data = bytes(900 * 1024);
+        const data = bytes(800 * 1024);   // bajo el tope por mensaje (768 KB + 64 KB de sobre, protocol 3)
         x.sendBinary({ to: [y.token] }, data);
         const got = await y.waitFor((m) => m.type === 'message' && m.binary);
         expect(Buffer.compare(got.message, data)).toBe(0);
@@ -99,7 +99,7 @@ describe('binary frames', () => {
         const bob = makeUser();
         const y = await connectIdentified(b.url, bob);
         const x = await connectIdentified(a.url, alice);
-        const data = bytes(900 * 1024);
+        const data = bytes(800 * 1024);   // bajo el tope por mensaje (768 KB + 64 KB de sobre, protocol 3)
         x.sendBinary({ to_publickey: [bob.publickey] }, data);
         const got = await y.waitFor((m) => m.type === 'message' && m.binary);
         expect(Buffer.compare(got.message, data)).toBe(0);

@@ -81,4 +81,41 @@ describe('endurecimiento: tope de fan-out y de tamaño de frame', () => {
             expect(code).toBe(1009);
         });
     });
+
+    // Fase 3 del transporte del perfil (2026-12-06): el proxio no da TURN y lleva como mucho una
+    // parte de proxy-client (768 KB) más el sobre.
+    describe('protocol 3: tope por mensaje y sin TURN', () => {
+        it('reenvía un mensaje de una parte sellada (768 KB)', async () => {
+            const a = await connect();
+            const b = await connect();
+            a.send({ to: [b.token], message: 'x'.repeat(768 * 1024) });
+            const got = await b.waitFor((m) => m.type === 'message', { timeout: 5000 });
+            expect(got.message.length).toBe(768 * 1024);
+        });
+
+        it('rechaza con too-big-for-relay lo que pasa de una parte más el sobre', async () => {
+            const a = await connect();
+            const b = await connect();
+            a.send({ to: [b.token], message: 'x'.repeat(900 * 1024), id: 'big-1' });
+            const err = await a.waitFor((m) => m.type === 'error', { timeout: 5000 });
+            expect(err.code).toBe('too-big-for-relay');
+            expect(err.id).toBe('big-1');
+            expect(b.recv.some((m) => m.type === 'message')).toBe(false);
+        });
+
+        it('tampoco lo encola para una pubkey', async () => {
+            const a = await connect();
+            a.send({ to_publickey: ['pk-offline'], message: 'x'.repeat(900 * 1024), id: 'big-2' });
+            const err = await a.waitFor((m) => m.type === 'error', { timeout: 5000 });
+            expect(err.code).toBe('too-big-for-relay');
+        });
+
+        it('contesta turn-removed a turn-credentials', async () => {
+            const a = await connect();
+            a.send({ type: 'turn-credentials', data: { op: 'turn-credentials', publickey: 'x', ts: Date.now() }, signature: 'x', id: 'turn-1' });
+            const err = await a.waitFor((m) => m.type === 'error');
+            expect(err.code).toBe('turn-removed');
+            expect(err.id).toBe('turn-1');
+        });
+    });
 });

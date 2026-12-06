@@ -22,7 +22,7 @@ Un servidor WebSocket proxy que implementa las 4 reglas especificadas en `defini
 - **Web Push ("timbre")**: si una pubkey offline tiene una push subscription registrada, además de encolar el proxy envía un Web Push **sin contenido** (VAPID, estándar, sin SDK de Firebase) que despierta al Service Worker del destinatario para que reconecte y baje su cola. Ver `enablePush()` en `@dotrino/proxy-client`. Las apps nativas se suscriben con su token: `{ kind:'fcm', token }` (Android, FCM) o `{ kind:'apns', token, topic, env }` (iOS, APNs directo). En iOS la alerta va con `loc-key` (`DOTRINO_RING_TITLE`/`DOTRINO_RING_BODY`): el texto lo pone el teléfono.
 - **Push programado (auto-recordatorios)**: una pubkey puede programar pushes **a sí misma** (one-shot por timestamp o recurrente por `cron`+`tz`, vía `cron-parser`). Self-only (sobre firmado por el vault, target = firmante) → sin vector de spam. Un loop dispara los jobs vencidos. Catch-up "descartar lo vencido": no dispara jobs que vencieron mientras el proxy estuvo caído. Persistido en SQLite (`scheduled_pushes`). Ver `schedulePush()` en el cliente. Tick configurable con `SCHED_TICK_MS`.
 - **Rate limit de dos niveles** por (token, type): soft → `abuse_notice` a los receptores, hard → cierre de conexión + ban de IP 30 min.
-- **Credenciales TURN temporales (`turn-credentials`)**: el proxy administra el TURN de Cloudflare para WebRTC. La llave de Cloudflare vive solo en el servidor; a los clientes se les emiten credenciales **efímeras** (TTL default 10 min), solo en conexiones **identificadas** (sobre firmado + bind pubkey↔token previo), con cache por pubkey, cuota por pubkey/hora y **techos de gasto globales** (memoria, emisiones/hora, timeout) que acotan el abuso. El gate de acceso por **reputación anclada en la red de confianza del operador** (que un tercero replica con SU raíz) es el modelo previsto — ver **[`docs/turn-acceso.md`](./docs/turn-acceso.md)**. Apagado si faltan `TURN_KEY_ID`/`TURN_KEY_API_TOKEN` (los clientes caen a STUN-only). Ver `enableTurn()` en `@dotrino/proxy-client`.
+- **Sin TURN y con tope por mensaje (protocol 3, 2026-12-06)**: el proxio ya no da credenciales TURN (contesta `turn-removed`): el TURN y el buzón son de cada perfil, en el cajón `transport` de su bóveda ([diseño](../dotrino-proxy-client/docs/transporte-del-perfil.md)). Un mensaje de más de 768 KB más el sobre se rechaza con `too-big-for-relay`, en vivo y en la cola: lo grande va directo, por el TURN del perfil o por su buzón.
 - **Persistencia durable (SQLite nativo)**: la cola offline y las push subscriptions se respaldan en SQLite (`node:sqlite`, write-through) y se rehidratan al arrancar. Los mapas token↔pubkey y los canales siguen siendo efímeros (RAM), por diseño.
 
 ## Instalación
@@ -43,16 +43,6 @@ cp .env.example .env   # luego completá las claves VAPID
 | `APNS_KEY_B64` / `APNS_KEY_ID` / `APNS_TEAM_ID` | Llave `.p8` de APNs (en base64), su Key ID y el equipo: timbre de las apps iOS. Una llave sirve para todas las apps del equipo. Sin ellas, apagado. |
 | `PROXY_DB_FILE` | Archivo SQLite de persistencia durable (default `./proxy-data.db`). |
 | `PROXY_CONTENT_URL` | HTTP local del `dotrino-content` de la cuenta del proxio (p. ej. `http://127.0.0.1:3777`). Con ella, los mensajes en tránsito viven ahí; sin ella, en SQLite. |
-| `TURN_KEY_ID` / `TURN_KEY_API_TOKEN` | TURN key de Cloudflare Realtime (dashboard → Realtime → TURN). **Fallback para self-hosters**: el camino oficial es el **vault** (ver abajo). Sin llaves (ni vault) la op `turn-credentials` responde `enabled:false` y los clientes quedan STUN-only. |
-| `TURN_TTL_SECONDS` | Vida de cada credencial TURN emitida (default 600, rango 60–86400). |
-| `TURN_MAX_PER_HOUR` | Emisiones de credenciales por pubkey/hora (default 12). |
-| `TURN_GLOBAL_MAX_PER_HOUR` | Techo GLOBAL de emisiones reales a Cloudflare/hora sumando todas las pubkeys (default 2000). Protege la cuenta de Cloudflare aunque un atacante rote pubkeys autofirmadas. |
-| `TURN_MAX_TRACKED` | Tope de pubkeys distintas retenidas en memoria (default 50000); barrido periódico + evicción oldest-first. |
-| `TURN_FETCH_TIMEOUT_MS` | Timeout del fetch a Cloudflare (default 10000). |
-| `TURN_ACCOUNT_ID` / `TURN_ANALYTICS_API_TOKEN` | Id de la cuenta de Cloudflare y un token con permiso **Account Analytics** (solo lectura): con los dos, el proxy lee cuánto tráfico lleva el TURN hoy y aplica el **tope diario**. Sin ellos el tope queda apagado, y lo dice en el log al arrancar. Con el tope puesto y sin poder leer el consumo, **no se emiten credenciales**. |
-| `TURN_DAILY_EGRESS_GB` | Tope diario de tráfico del TURN, en GB salientes (default 20; el día es UTC). Al alcanzarlo se deja de emitir hasta el día siguiente y quien no puede ir directo sigue por el proxy. Acota el gasto; no decide quién usa el relevo. |
-| `TURN_USAGE_POLL_SECONDS` | Cada cuánto se le pregunta el consumo a Cloudflare (default 300, mínimo 60). |
-| `ALERT_RESEND_API_KEY` / `ALERT_EMAIL_TO` / `ALERT_EMAIL_FROM` | Aviso por correo (Resend) cuando el TURN llega al tope diario o cuando no se puede leer su consumo. El remitente tiene que ser de un dominio verificado en Resend. Sin las tres, el aviso sale solo por el log (`[alert]`), que también dice que no se pudo mandar. |
 | `VAULT_SERVICE_DIR` | Dónde vive la identidad de servicio del proxy para leer secretos del vault (default `./vault-service`). |
 
 > **Requiere Node ≥ 22.5** por el módulo nativo `node:sqlite`.
@@ -80,7 +70,7 @@ se aplica cuando llega. Consecuencia honesta: lo que sólo se lee al arrancar
 (`PORT`, `HOST`, VAPID…) queda en el entorno pero **no toma efecto hasta el próximo
 reinicio**, y el log lo avisa en vez de dejarte creer que ya está.
 
-Lo que **sí** se re-aplica en caliente: **TURN** (con sus topes incluidos) y la
+Lo que **sí** se re-aplica en caliente: la
 **federación** —`PROXY_PEERS` y `PROXY_PUBLIC_URL`—. Esas dos entraron ahí porque son
 justamente las que cambian de una máquina a otra, o sea las que obligaban a mantener a
 mano un `.env` por VPS: ahora **la bóveda basta**. Si vienen en el `.env`, la malla
@@ -140,8 +130,7 @@ Enrolamiento (una vez):
 ```bash
 # En el PC del vault:
 dotrino-vault pair --service proxy          # imprime la invitación (URL + código)
-dotrino-vault secret set proxy TURN_KEY_ID <id>
-dotrino-vault secret set proxy TURN_KEY_API_TOKEN <token>
+dotrino-vault secret set proxy PROXY_PEERS <urls>
 
 # En el host del proxy (pega la invitación tal cual, en cualquiera de sus formas):
 node enroll-vault.js '<invitación>'            # imprime un código

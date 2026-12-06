@@ -22,7 +22,6 @@
  *
  * Enrolamiento (una vez, ver README):
  *   en el vault:   dotrino-vault pair --service proxy
- *                  dotrino-vault secret set proxy TURN_KEY_ID …
  *   en este host:  node enroll-vault.js '<invitación>'
  *
  * Guarda `service-identity.json` en VAULT_SERVICE_DIR (default ./vault-service):
@@ -57,7 +56,7 @@ const NS = 'proxy';
  * timbre, así que valen en cuanto llegan. El aviso de reiniciar por ellas era falso, y
  * reiniciar el proxio por un cambio de llave cortaba todas las conexiones para nada.
  */
-const REAPPLIED_LIVE = /^TURN_|^PROXY_(PEERS|PUBLIC_URL)$|^FCM_|^APNS_/;
+const REAPPLIED_LIVE = /^PROXY_(PEERS|PUBLIC_URL)$|^FCM_|^APNS_/;
 
 const { fcmEnabled } = require('./fcm');
 const { apnsEnabled } = require('./apns');

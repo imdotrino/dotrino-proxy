@@ -171,8 +171,10 @@ describe('directorio de llaves de cifrado', () => {
             ws.on('error', reject);
         });
         expect(frame.type).toBe('connected');
-        expect(frame.protocol).toBe(2);
+        expect(frame.protocol).toBe(3);
         expect(frame.speaks).toContain(1);
+        expect(frame.caps).toContain('relay-cap');
+        expect(frame.caps).not.toContain('turn');
         expect(frame.caps).toContain('encpub');
         ws.close();
     });

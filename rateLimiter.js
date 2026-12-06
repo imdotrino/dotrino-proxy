@@ -26,9 +26,6 @@ const DEFAULT_LIMITS = {
   list_channels:  { burst: 30,  ratePerSec: 8 },
   channel_count:  { burst: 200, ratePerSec: 50 },
   disconnect:     { burst: 20,  ratePerSec: 5 },
-  // Emisión de credenciales TURN: pocas por conexión (además hay cuota
-  // por pubkey/hora dentro de turnCredentials.js). Env: RATE_LIMIT_TURN-CREDENTIALS_*
-  'turn-credentials': { burst: 10, ratePerSec: 0.5 },
   // Directorio de llaves de cifrado. Anunciar es una vez por conexión; preguntar es
   // frecuente al entrar en una sala (uno por miembro) y luego casi nunca, porque el
   // cliente lo cachea. Env: RATE_LIMIT_ENCPUB_* / RATE_LIMIT_ENC-LOOKUP_*
