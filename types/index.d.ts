@@ -154,6 +154,8 @@ export interface Connection {
   connectedAt: number
   /** la app que dijo ser al identificarse (cola y timbre por app) */
   app?: string | null
+  /** `false`: conexión de consulta (`inbox: false` al identificarse): ni pubkey ni cola */
+  inbox?: boolean
   /** si publicó en un canal de otro nodo: la llave de ese nodo */
   remoteChannelOwner?: string
 }

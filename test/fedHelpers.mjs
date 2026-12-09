@@ -202,10 +202,10 @@ export function makeUser() {
 }
 
 /** Conecta e identifica a un usuario contra un nodo. */
-export async function connectIdentified(url, user, { app } = {}) {
+export async function connectIdentified(url, user, { app, inbox } = {}) {
     const c = await connectTo(url);
     const data = { op: 'identify', publickey: user.publickey, token: c.token, ts: Date.now() };
-    c.send({ type: 'identify', data, signature: user.sign(data), ...(app ? { app } : {}) });
+    c.send({ type: 'identify', data, signature: user.sign(data), ...(app ? { app } : {}), ...(inbox === false ? { inbox: false } : {}) });
     const res = await c.waitFor((m) => m.type === 'identified' || m.type === 'error');
     if (res.type === 'error') throw new Error('identify failed: ' + res.error);
     return c;

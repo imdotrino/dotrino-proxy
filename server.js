@@ -3401,16 +3401,20 @@ async function handleIdentifyMessage(ws, message) {
         // Una pubkey puede estar simultáneamente en varios tokens: añadimos
         // a la set en lugar de reemplazar. Solo el primero drena la cola
         // offline; las siguientes instancias no reciben nada antiguo.
-        const wasFirstInstance =
-            !pubkeyToTokens.has(data.publickey) ||
-            /** @type {Set<string>} */ (pubkeyToTokens.get(data.publickey)).size === 0;
+        // SIN BUZÓN (`inbox: false`): una conexión de consulta, corta (el iframe de identidad
+        // pidiéndole algo a la bóveda). Se identifica para que se sepa quién habla, pero no es
+        // donde la app recibe: no se le entrega nada por pubkey ni se le vacía la cola. Sin esto
+        // se tragaba lo que iba al messenger y lo daba por entregado (smoke:messenger-ladder,
+        // 2026-12-09). Lo que le contesten va a su token, como siempre.
+        const inbox = message.inbox !== false;
+        const wasFirstInstance = !hasInboxToken(data.publickey, ws.token);
         bindPubkey(data.publickey, ws.token);
         // QUÉ APP ES (fuera de lo firmado: es ruteo, y quien tiene la llave ya puede leerlo
         // todo). Con app, baja SU parte de la cola aunque la llave ya estuviera conectada en
         // otra app del mismo aparato; sin app, como siempre: solo la primera instancia.
         const connApp = appOf(message.app);
         const selfConn = activeConnections.get(ws.token);
-        if (selfConn) selfConn.app = connApp;
+        if (selfConn) { selfConn.app = connApp; selfConn.inbox = inbox; }
         // Federación: este proxy queda registrado como "home" de esta pubkey
         // (persistente con TTL), para encolar sus mensajes federados offline.
         registerHome(data.publickey);
@@ -3423,11 +3427,11 @@ async function handleIdentifyMessage(ws, message) {
         let masterBound = null;
         const master = verifyDeviceCert(message.cert, data.publickey);
         if (master && master !== data.publickey) {
-            const masterWasFirst = !pubkeyToTokens.has(master) || /** @type {Set<string>} */ (pubkeyToTokens.get(master)).size === 0;
+            const masterWasFirst = !hasInboxToken(master, ws.token);
             bindExtraPubkey(master, ws.token);
             registerHome(master);
             masterBound = master;
-            if (masterWasFirst || connApp) masterDelivered = await flushOfflineFor(master, ws, connApp);
+            if (inbox && (masterWasFirst || connApp)) masterDelivered = await flushOfflineFor(master, ws, connApp);
         }
 
         // Acta de perfil: bindea también el `profileId` (la PERSONA), de modo que un
@@ -3437,16 +3441,16 @@ async function handleIdentifyMessage(ws, message) {
         const profileId = verifyActaMembership(message.acta, data.publickey);
         if (profileId) actaCache.put(profileId, message.acta);
         if (profileId && profileId !== data.publickey && profileId !== masterBound) {
-            const profileWasFirst = !pubkeyToTokens.has(profileId) || /** @type {Set<string>} */ (pubkeyToTokens.get(profileId)).size === 0;
+            const profileWasFirst = !hasInboxToken(profileId, ws.token);
             bindExtraPubkey(profileId, ws.token);
             registerHome(profileId);
             profileBound = profileId;
-            if (profileWasFirst || connApp) profileDelivered = await flushOfflineFor(profileId, ws, connApp);
+            if (inbox && (profileWasFirst || connApp)) profileDelivered = await flushOfflineFor(profileId, ws, connApp);
         } else if (profileId) {
             profileBound = profileId;
         }
 
-        const delivered = (wasFirstInstance || connApp) ? await flushOfflineFor(data.publickey, ws, connApp) : 0;
+        const delivered = inbox && (wasFirstInstance || connApp) ? await flushOfflineFor(data.publickey, ws, connApp) : 0;
         const response = { type: 'identified', publickey: data.publickey, queued_delivered: delivered + masterDelivered + profileDelivered, master: masterBound, profile: profileBound };
         applyMessageIds(response, message);
         ws.send(JSON.stringify(response));
@@ -3860,6 +3864,22 @@ function handlePairRedeemMessage(ws, message) {
 }
 
 /**
+ * ¿Tiene esta llave alguna conexión que RECIBE (no las de `inbox: false`)? `except`: la que se
+ * está identificando ahora, que todavía no cuenta.
+ * @param {string} pubkey @param {string} [except]
+ */
+function hasInboxToken(pubkey, except) {
+    const set = pubkeyToTokens.get(pubkey);
+    if (!set) return false;
+    for (const t of set) {
+        if (t === except) continue;
+        const c = activeConnections.get(t);
+        if (c && c.inbox !== false) return true;
+    }
+    return false;
+}
+
+/**
  * @param {import('./types/index.js').ClientSocket} ws
  * @param {import('./types/index.js').ClientMessage} message
  * @param {string[]} targetPubkeys
@@ -3923,7 +3943,7 @@ async function handlePubkeyAddressedMessage(ws, message, targetPubkeys) {
                 // Solo las conexiones de ESA app (o las que no dijeron cuál): si la app
                 // destino no está abierta, el mensaje se encola para ella aunque otra app
                 // del mismo aparato esté conectada.
-                if (conn && appMatches(conn.app, app)) liveConns.push({ token: t, conn });
+                if (conn && conn.inbox !== false && appMatches(conn.app, app)) liveConns.push({ token: t, conn });
             }
         }
         if (liveConns.length > 0) {
