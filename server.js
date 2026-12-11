@@ -3687,7 +3687,12 @@ function handleSchedulePushMessage(ws, message) {
             }
         }
         const payload = spec.payload ? JSON.stringify(spec.payload) : null;
-        // `data.app` va DENTRO de lo firmado, como en push-subscribe: el timbre es dirigido.
+        // `data.app` va DENTRO de lo firmado, como en push-subscribe: el timbre es dirigido. Sin app
+        // no sonaría en ninguna app con nombre (delivery.decision.js): se rechaza aquí, a la vista.
+        if (!appOf(data.app)) {
+            const e = { type: 'error', code: 'app-required', error: 'schedule-push needs the app it rings (data.app, signed)' };
+            applyMessageIds(e, message); ws.send(JSON.stringify(e)); return;
+        }
         const jobId = persist.insertScheduledPush({ pubkey: data.publickey, app: appOf(data.app), payload, nextFire, cron, tz });
         const response = { type: 'push-scheduled', jobId, nextFire };
         applyMessageIds(response, message);
@@ -3863,6 +3868,36 @@ function handlePairRedeemMessage(ws, message) {
     if (sentCount === 0) resolve();
 }
 
+/** Cada cuánto se repite el aviso `app-required` por remitente, destinatario y tipo. */
+const APP_REQUIRED_EVERY_MS = 60 * 60 * 1000;
+/** @type {Map<string, number>} */
+const appRequiredAt = new Map();
+
+/**
+ * UN MENSAJE POR PUBKEY SIN APP es un error del que manda (dueño, 2026-12-11: «debemos detener ese
+ * no dice, pero que sea error visible»). No timbra a ninguna app con nombre (delivery.decision.js);
+ * aquí se dice quién lo mandó y a quién, en el log del proxio y al que manda (`warning`), para
+ * arreglarlo en su sitio. El tipo solo se ve si viajó en claro; sellado, el proxio no lo sabe.
+ * @param {import('./types/index.js').ClientSocket} ws
+ * @param {string | null} senderPubkey
+ * @param {string[]} targets
+ * @param {import('./types/index.js').ClientMessage} message
+ */
+function warnAppRequired(ws, senderPubkey, targets, message) {
+    const body = /** @type {any} */ (message.message);
+    const msgType = (body && typeof body === 'object' && typeof body.type === 'string') ? body.type : (body && body.sealed ? 'sealed' : 'unknown');
+    const conn = activeConnections.get(ws.token);
+    const from = `${senderPubkey ? senderPubkey.slice(0, 16) : 'no-pubkey'} (token ${ws.token}, app ${conn?.app || 'none'})`;
+    const to = (targets || []).filter((t) => typeof t === 'string').map((t) => t.slice(0, 16));
+    const key = `${senderPubkey || ws.token}|${to.join(',')}|${msgType}`;
+    const now = Date.now();
+    if (now - (appRequiredAt.get(key) || 0) < APP_REQUIRED_EVERY_MS) return;
+    appRequiredAt.set(key, now);
+    if (appRequiredAt.size > 5000) for (const [k, t] of appRequiredAt) if (now - t >= APP_REQUIRED_EVERY_MS) appRequiredAt.delete(k);
+    console.warn(`[app-required] ${from} → ${to.join(', ')}: message ${msgType} names no app; it rings no named app — fix the sender (pass { app })`);
+    try { ws.send(JSON.stringify({ type: 'warning', code: 'app-required', message: `message ${msgType} to ${to.join(', ')} names no app: pass { app } (it rings no named app)`, to, msgType })); } catch (_) {}
+}
+
 /**
  * ¿Tiene esta llave alguna conexión que RECIBE (no las de `inbox: false`)? `except`: la que se
  * está identificando ahora, que todavía no cuenta.
@@ -3900,8 +3935,9 @@ async function handlePubkeyAddressedMessage(ws, message, targetPubkeys) {
     // algo cambió). Sin esto, cada aviso de la bóveda hacía sonar el teléfono con
     // «alguien pide tus claves», y al abrir no había ningún pedido.
     const quiet = message.quiet === true;
-    // A QUÉ APP va (ruteo, ver `appOf`). Sin app: a todas las de esa llave.
+    // A QUÉ APP va (ruteo, ver `appOf` y delivery.decision.js).
     const app = appOf(message.app);
+    if (!app) warnAppRequired(ws, senderPubkey, targetPubkeys, message);
     const expiresAt = now + OFFLINE_TTL_MS;
     /** @type {string[]} */
     const sentInline = [];

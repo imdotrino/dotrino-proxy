@@ -73,11 +73,15 @@ describe('timbre y cola por app', () => {
         await sender.waitFor((m) => m.type === 'message_sent' && m.id === 'a2');
         expect(await rungSince(i)).toEqual(['messenger']);
 
-        // Sin app (un emisor que aún no lo dice): a todas, como antes.
+        // Sin app: es un error del que manda (2026-12-11). No timbra a ninguna app con nombre y el
+        // proxio se lo dice con un `warning` app-required; se sigue entregando por la cola (migración).
         i = hits.length;
         sender.send({ to_publickey: phone.publickey, message: 'sin-app', id: 'a3' });
+        const warn = await sender.waitFor((m) => m.type === 'warning');
+        expect(warn.code).toBe('app-required');
+        expect(warn.to).toEqual([phone.publickey.slice(0, 16)]);
         await sender.waitFor((m) => m.type === 'message_sent' && m.id === 'a3');
-        expect(await rungSince(i)).toEqual(['messenger', 'vault']);
+        expect(await rungSince(i)).toEqual([]);
 
         // Cada app baja lo suyo (y lo que no dijo a quién iba); lo de la otra se queda.
         const msgr = await connectIdentified(node.url, phone, { app: 'messenger' });
@@ -134,7 +138,7 @@ describe('timbre y cola por app', () => {
         await sender.close();
     }, 30000);
 
-    it('un recordatorio programado suena en la app que lo programó (y uno sin app, en todas)', async () => {
+    it('un recordatorio programado suena en la app que lo programó (y sin app se rechaza: app-required)', async () => {
         const phone = makeUser();
         const c = await connectIdentified(node.url, phone);
         await subscribe(c, phone, 'messenger', 'sched-messenger');
@@ -142,16 +146,15 @@ describe('timbre y cola por app', () => {
         const schedule = async (app) => {
             const spec = JSON.stringify({ fireAt: Date.now() + 400, payload: { title: 'Expenses' } });
             const data = { op: 'schedule-push', publickey: phone.publickey, spec, ts: Date.now(), ...(app ? { app } : {}) };
-            c.send({ type: 'schedule-push', data, signature: phone.sign(data) });
-            const r = await c.waitFor((m) => m.type === 'push-scheduled' || m.type === 'error');
-            expect(r.type).toBe('push-scheduled');
+            const id = `s-${app || 'none'}`;
+            c.send({ type: 'schedule-push', data, signature: phone.sign(data), id });
+            return c.waitFor((m) => (m.type === 'push-scheduled' || m.type === 'error') && m.id === id);
         };
         let i = hits.length;
-        await schedule('expenses');
+        expect((await schedule('expenses')).type).toBe('push-scheduled');
         expect(await rungSince(i, 1500)).toEqual(['sched-expenses']);
-        i = hits.length;
-        await schedule(null);
-        expect(await rungSince(i, 1500)).toEqual(['sched-expenses', 'sched-messenger']);
+        const r = await schedule(null);
+        expect([r.type, r.code]).toEqual(['error', 'app-required']);
         await c.close();
     }, 30000);
 

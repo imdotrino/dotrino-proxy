@@ -1,0 +1,8 @@
+{
+  "decision": "proxy.delivery",
+  "rules": [
+    { "when": { "use": "ring", "msgApp": null, "connApp": "messenger" }, "expect": { "delivered": false }, "note": "Dueño, 2026-12-11: «debemos detener ese no dice». Lo que no dice app no timbra a una app con nombre." },
+    { "when": { "use": "ring", "msgApp": null, "connApp": "vault" }, "expect": { "delivered": false }, "note": "Dueño, 2026-12-11: lo que no dice app no timbra a una app con nombre." },
+    { "when": { "use": "ring", "msgApp": "vault", "connApp": "messenger" }, "expect": { "delivered": false }, "note": "Un aviso de la bóveda no timbra al messenger." }
+  ]
+}
