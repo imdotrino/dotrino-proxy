@@ -3868,6 +3868,15 @@ function handlePairRedeemMessage(ws, message) {
     if (sentCount === 0) resolve();
 }
 
+/**
+ * El id corto de una llave (`AB12-CD34-EF56`), el mismo código con que se nombra una cuenta o un proxio.
+ * @param {string} pubkey
+ */
+function keyIdOf(pubkey) {
+    try { return nodeIdentityLib.deriveNodeId(pubkey).match(/.{1,4}/g).join('-'); }
+    catch (_) { return 'bad-key'; }
+}
+
 /** Cada cuánto se repite el aviso `app-required` por remitente, destinatario y tipo. */
 const APP_REQUIRED_EVERY_MS = 60 * 60 * 1000;
 /** @type {Map<string, number>} */
@@ -3884,11 +3893,13 @@ const appRequiredAt = new Map();
  * @param {import('./types/index.js').ClientMessage} message
  */
 function warnAppRequired(ws, senderPubkey, targets, message) {
-    const body = /** @type {any} */ (message.message);
-    const msgType = (body && typeof body === 'object' && typeof body.type === 'string') ? body.type : (body && body.sealed ? 'sealed' : 'unknown');
+    // El cuerpo llega como texto JSON (o bytes, sellado): el tipo solo se ve si viajó en claro.
+    let body = /** @type {any} */ (message.message);
+    if (typeof body === 'string') { try { body = JSON.parse(body); } catch (_) { body = null; } }
+    const msgType = (body && typeof body === 'object') ? (typeof body.type === 'string' ? body.type : (body.sealed ? 'sealed' : 'unknown')) : (Buffer.isBuffer(message.message) ? 'binary' : 'unknown');
     const conn = activeConnections.get(ws.token);
-    const from = `${senderPubkey ? senderPubkey.slice(0, 16) : 'no-pubkey'} (token ${ws.token}, app ${conn?.app || 'none'})`;
-    const to = (targets || []).filter((t) => typeof t === 'string').map((t) => t.slice(0, 16));
+    const from = `${senderPubkey ? keyIdOf(senderPubkey) : 'no-identify'} (app ${conn?.app || 'none'}, token ${String(ws.token).slice(0, 12)})`;
+    const to = (targets || []).filter((t) => typeof t === 'string').map(keyIdOf);
     const key = `${senderPubkey || ws.token}|${to.join(',')}|${msgType}`;
     const now = Date.now();
     if (now - (appRequiredAt.get(key) || 0) < APP_REQUIRED_EVERY_MS) return;

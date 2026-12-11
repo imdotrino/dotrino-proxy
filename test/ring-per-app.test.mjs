@@ -79,7 +79,7 @@ describe('timbre y cola por app', () => {
         sender.send({ to_publickey: phone.publickey, message: 'sin-app', id: 'a3' });
         const warn = await sender.waitFor((m) => m.type === 'warning');
         expect(warn.code).toBe('app-required');
-        expect(warn.to).toEqual([phone.publickey.slice(0, 16)]);
+        expect(warn.to).toEqual([expect.stringMatching(/^[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$/)]);
         await sender.waitFor((m) => m.type === 'message_sent' && m.id === 'a3');
         expect(await rungSince(i)).toEqual([]);
 
