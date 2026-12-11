@@ -764,7 +764,7 @@ async function deliverFederated(toPubkey, msgBody, fromPubkey, queuedAt, expires
     if (set) {
         for (const tk of set) {
             const conn = activeConnections.get(tk);
-            if (!conn || !appMatches(conn.app, app)) continue;
+            if (!conn || !deliversTo('live', app, conn.app)) continue;
             try {
                 wireBody.sendMessage(conn.ws, { type: 'message', from: null, from_publickey: fromPubkey }, msgBody);
                 delivered++;
@@ -979,7 +979,7 @@ async function flushOfflineFor(pubkey, ws, app = null) {
     const expired = [];
     for (const item of q) {
         if (item.expiresAt < now) expired.push(item);
-        else if (!appMatches(app, item.app)) keep.push(item);
+        else if (!deliversTo('queue', item.app, app)) keep.push(item);
         else mine.push(item);
     }
     if (keep.length) offlineQueues.set(pubkey, keep); else offlineQueues.delete(pubkey);
@@ -1323,9 +1323,9 @@ if (pushEnabled) {
 const APP_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 /** @param {unknown} v @returns {string | null} */
 const appOf = (v) => (typeof v === 'string' && APP_RE.test(v) ? v : null);
-/** ¿Le toca a quien es `have` (app de la suscripción/conexión) lo que va para `want`? */
-/** @param {string | null | undefined} have @param {string | null | undefined} want */
-const appMatches = (have, want) => !have || !want || have === want;
+// ¿A qué app le toca? Lo decide `proxy.delivery` (delivery.decision.js), que enseña
+// @dotrino/decisions caso por caso.
+const { deliversTo } = require('./delivery.decision.js');
 
 // publickey -> Map(app -> PushSubscription); app '' = no dijo cuál. En RAM, respaldado en
 // SQLite (write-through). Rehidratado al arrancar.
@@ -1555,7 +1555,7 @@ function ringPush(pubkey, app, extra) {
     const subs = pushSubscriptions.get(pubkey);
     if (!subs) return;
     for (const [subApp, sub] of subs) {
-        if (appMatches(subApp, app)) ringOne(pubkey, subApp, sub, extra);
+        if (deliversTo('ring', app, subApp)) ringOne(pubkey, subApp, sub, extra);
     }
 }
 
@@ -3943,7 +3943,7 @@ async function handlePubkeyAddressedMessage(ws, message, targetPubkeys) {
                 // Solo las conexiones de ESA app (o las que no dijeron cuál): si la app
                 // destino no está abierta, el mensaje se encola para ella aunque otra app
                 // del mismo aparato esté conectada.
-                if (conn && conn.inbox !== false && appMatches(conn.app, app)) liveConns.push({ token: t, conn });
+                if (conn && conn.inbox !== false && deliversTo('live', app, conn.app)) liveConns.push({ token: t, conn });
             }
         }
         if (liveConns.length > 0) {
