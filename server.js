@@ -1334,6 +1334,10 @@ if (pushSubscriptions.size) {
     console.log(`[push] rehydrated ${[...pushSubscriptions.values()].reduce((n, m) => n + m.size, 0)} subscription(s) from SQLite`);
 }
 
+/** El código de cuenta de una suscripción: la cadena, null si no lo trae, undefined si no vale. */
+/** @param {unknown} v @returns {string | null | undefined} */
+const ringAccount = (v) => (v === undefined || v === null) ? null : (typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : undefined);
+
 /** Lo que identifica al receptor de un timbre: el token nativo o el endpoint del navegador. */
 /** @param {any} sub  la suscripción guardada (Web Push, FCM, APNs o vault) @returns {string | null} */
 const subTarget = (sub) => (sub && (sub.token || sub.endpoint)) || null;
@@ -1560,6 +1564,17 @@ function ringPush(pubkey, app, extra) {
 }
 
 /**
+ * Lo que lleva un timbre: nada del mensaje. `account` es el código que ESE aparato dio a esa cuenta
+ * al suscribirse, para que sepa cuál de las suyas abrir.
+ * @param {import('./types/index.js').StoredSubscription} sub
+ * @param {import('./types/index.js').RingHint | null} [extra]
+ */
+function ringPayload(sub, extra) {
+    const account = 'account' in sub ? sub.account : undefined;
+    return { type: 'ring', ts: Date.now(), ...(extra || {}), ...(account ? { account } : {}) };
+}
+
+/**
  * @param {string} pubkey
  * @param {string} subApp
  * @param {import('./types/index.js').StoredSubscription} sub
@@ -1567,7 +1582,7 @@ function ringPush(pubkey, app, extra) {
  */
 function ringOne(pubkey, subApp, sub, extra) {
     if (sub.kind === 'wake') return wakeVault(pubkey, sub);
-    const ring = { type: 'ring', ts: Date.now(), ...(extra || {}) };
+    const ring = ringPayload(sub, extra);
     // Lo que sabe del pedido (`why`) SOLO viaja por Web Push, que va cifrado hasta el
     // navegador. FCM y APNs lo leen Google y Apple: a ellos, el timbre vacío de siempre, más
     // el asunto SELLADO al teléfono (`sealed`), que no pueden abrir.
@@ -3537,8 +3552,18 @@ function handlePushSubscribeMessage(ws, message) {
             const e = { type: 'error', error: 'push-subscribe.subscription: expected a PushSubscription, { kind:"fcm", token } or { kind:"apns", token, topic, env }' };
             applyMessageIds(e, message); ws.send(JSON.stringify(e)); return;
         }
+        // DE QUÉ CUENTA DEL APARATO ES (dueño, 2026-12-11: «la notificación debería abrir la cuenta
+        // que recibe los mensajes»). Un teléfono con varias cuentas registra el mismo token en
+        // todas, y el timbre no decía para cuál. Es un código que el aparato inventó: no dice
+        // quién es a quien transporta el aviso, y vuelve tal cual en el timbre.
+        const account = ringAccount(subscription.account);
+        if (account === undefined) {
+            const e = { type: 'error', code: 'bad-account', error: 'push-subscribe.subscription.account must be 1 to 64 letters, digits, "-" or "_"' };
+            applyMessageIds(e, message); ws.send(JSON.stringify(e)); return;
+        }
         if (isFcm) subscription = { kind: 'fcm', token: subscription.token };
         if (apns) subscription = apns;
+        if (account) subscription.account = account;
         // `data.app` va DENTRO de lo firmado: dice qué app de este aparato recibe el timbre.
         const subApp = appOf(data.app);
         setPushSubscription(data.publickey, subApp, subscription);
@@ -3873,7 +3898,7 @@ function handlePairRedeemMessage(ws, message) {
  * @param {string} pubkey
  */
 function keyIdOf(pubkey) {
-    try { return nodeIdentityLib.deriveNodeId(pubkey).match(/.{1,4}/g).join('-'); }
+    try { return nodeIdentityLib.deriveNodeId(pubkey).replace(/(.{4})(?=.)/g, '$1-'); }
     catch (_) { return 'bad-key'; }
 }
 
@@ -4247,7 +4272,7 @@ function getRateLimiter() { return rateLimiter; }
 // `applyFederationConfig` sale aquí porque es la costura
 // por donde entra la configuración de la bóveda, y probarla de verdad exige poder
 // llamarla con el servidor ya escuchando (que es justo cuando llega el bundle).
-module.exports = { start, stop, server, wss, setRateLimiter, getRateLimiter, applyFederationConfig, verifyActaMembership, verifyActaSeal, canSeal, _ringHint: ringHint, _actaCache: actaCache };
+module.exports = { start, stop, server, wss, setRateLimiter, getRateLimiter, applyFederationConfig, verifyActaMembership, verifyActaSeal, canSeal, _ringHint: ringHint, _ringPayload: ringPayload, _actaCache: actaCache };
 
 // Manejo de cierre limpio. Atendemos SIGINT (Ctrl+C) y SIGTERM: este último es
 // el que manda `systemctl stop/restart`; sin handler, Node lo terminaba pero el

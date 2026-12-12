@@ -122,8 +122,9 @@ function ringApns(sub, payload) {
                 'apns-push-type': 'alert',
                 'apns-priority': '10',
                 'apns-expiration': String(Math.floor(Date.now() / 1000) + 86400),
-                // Varios timbres seguidos se funden en una sola alerta.
-                'apns-collapse-id': 'dotrino-ring',
+                // Varios timbres seguidos se funden en una sola alerta: una por cuenta, que cada una
+                // abre la suya.
+                'apns-collapse-id': sub.account ? `dotrino-ring-${sub.account}`.slice(0, 64) : 'dotrino-ring',
                 'content-type': 'application/json',
             });
         } catch (e) { resolve({ ok: false, status: 0, body: /** @type {Error} */ (e).message }); return; }

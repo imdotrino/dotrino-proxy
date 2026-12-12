@@ -1,7 +1,8 @@
 // Formas de datos que comparten los módulos del proxio.
 
 /** Suscripción a APNs de un teléfono iOS. */
-export interface ApnsSubscription { kind: 'apns', token: string, topic: string, env: 'sandbox' | 'production' }
+/** `account`: cuál de las cuentas de ese aparato es (un código local y al azar, suyo); vuelve en el timbre. */
+export interface ApnsSubscription { kind: 'apns', token: string, topic: string, env: 'sandbox' | 'production', account?: string }
 
 /** Resultado de tocar un timbre (FCM, APNs). */
 export interface RingResult { ok: boolean, disabled?: boolean, gone?: boolean, status?: number, body?: string }
@@ -215,9 +216,9 @@ export interface WireActa {
 export interface RingHint { sealed?: string, why?: Record<string, unknown> }
 
 /** Suscripción de Web Push del navegador. */
-export interface WebPushSubscription { kind?: undefined, endpoint: string, keys: { p256dh: string, auth: string } }
+export interface WebPushSubscription { kind?: undefined, endpoint: string, keys: { p256dh: string, auth: string }, account?: string }
 /** Timbre de la app nativa de Android. */
-export interface FcmSubscription { kind: 'fcm', token: string }
+export interface FcmSubscription { kind: 'fcm', token: string, account?: string }
 /** Despertar a una bóveda alojada (Lambda) llamando a su URL. */
 export interface WakeSubscription { kind: 'wake', url: string, channel?: string, self?: true }
 /** Lo que se guarda por pubkey y app para tocar el timbre. */

@@ -9,7 +9,7 @@ import { describe, it, expect } from 'vitest'
 import { createRequire } from 'node:module'
 const require = createRequire(import.meta.url)
 process.env.NODE_ENV = 'test'
-const { _ringHint } = require('../server.js')
+const { _ringHint, _ringPayload } = require('../server.js')
 
 describe('ringHint', () => {
   it('saca qué se pide y quién del aviso de pedido de la bóveda', () => {
@@ -61,5 +61,12 @@ describe('ringHint', () => {
     expect(_ringHint({ type: 'vault.admin.event', body, ring: { wrap: { ct: 'x'.repeat(3000) }, envelope: {} } }).sealed).toBeUndefined()
     // Fuera de un aviso de la bóveda, nada.
     expect(_ringHint({ type: 'otro', ring })).toBe(null)
+  })
+})
+
+describe('ringPayload', () => {
+  it('devuelve la cuenta que ese aparato dio al suscribirse, y nada si no dio ninguna', () => {
+    expect(_ringPayload({ kind: 'fcm', token: 't', account: 'p1a2b3c4' })).toMatchObject({ type: 'ring', account: 'p1a2b3c4' })
+    expect(_ringPayload({ kind: 'fcm', token: 't' })).not.toHaveProperty('account')
   })
 })

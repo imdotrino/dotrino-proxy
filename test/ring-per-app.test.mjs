@@ -55,6 +55,23 @@ describe('timbre y cola por app', () => {
         try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
     });
 
+    // DE QUÉ CUENTA ES (dueño, 2026-12-11). Aquí, que el registro la acepte o la
+    // rechace; lo que lleva el timbre, en ring-reason.test.mjs.
+    it('el registro lleva la cuenta del aparato, y una que no es un código se rechaza', async () => {
+        const phone = makeUser();
+        const c = await connectIdentified(node.url, phone);
+        const send = async (account) => {
+            const data = { op: 'push-subscribe', publickey: phone.publickey, ts: Date.now(), subscription: JSON.stringify({ ...webSub('cuenta'), account }), app: 'messenger' };
+            c.recv.length = 0;
+            c.send({ type: 'push-subscribe', data, signature: phone.sign(data) });
+            return c.waitFor((m) => m.type === 'push-subscribed' || m.type === 'error');
+        };
+        expect((await send('p1a2b3c4')).type).toBe('push-subscribed');
+        expect((await send('con espacios')).code).toBe('bad-account');
+        expect((await send(7)).code).toBe('bad-account');
+        await c.close();
+    });
+
     it('dos apps con la misma llave: cada una recibe SOLO su timbre, y la última no pisa a la otra', async () => {
         const phone = makeUser();
         const c = await connectIdentified(node.url, phone);
